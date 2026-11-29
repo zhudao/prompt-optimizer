@@ -29,7 +29,9 @@ console.info('[prompt-optimizer/runtime]', {
   electron: process.versions.electron,
 });
 
-const { app, BrowserWindow, ipcMain, shell, session, Menu, nativeImage, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, session, Menu, nativeImage, dialog, safeStorage } = require('electron');
+const { ChatGPTSubscription } = require('./config/chatgpt-subscription');
+const { ChatGPTSessionStore } = require('./config/chatgpt-session-store');
 const { autoUpdater } = require('electron-updater');
 const { createShutdownController, createWillQuitStorageCloser, requestWorkspaceSave } = require('./config/shutdown');
 const {
@@ -62,6 +64,9 @@ const {
 const { showStorageStartupErrorDialog } = require('./config/storage-startup-error');
 const { setupRemoteStorageHandlers } = require('./remote-storage');
 const path = require('path');
+const { pathToFileURL } = require('node:url');
+const desktopDevUrl = 'http://localhost:18181/';
+const webDistPath = path.join(__dirname, 'web-dist/index.html');
 
 // 确定正确的配置文件路径
 // 在生产环境中，优先从exe所在目录查找.env.local文件
@@ -84,6 +89,7 @@ require('dotenv').config({ path: envPath });
 const {
   PreferenceService,
   createModelManager,
+  TextAdapterRegistry,
   createVideoService,
   createTemplateManager,
   createHistoryManager,
@@ -124,6 +130,7 @@ const convertImageInputWithElectronNativeImage = createElectronImageInputConvert
 const safeSerialize = safeSerializeForIPC;
 
 let mainWindow;
+let chatgptSubscription;
 let networkSettingsStore;
 let modelNetwork;
 let networkRestarting = false;
@@ -421,32 +428,6 @@ function setupPreferenceHandlers() {
   });
 }
 
-// 构建注入到渲染进程的运行时配置脚本（双份键：带前缀与不带前缀）
-function buildRuntimeConfigScriptFromEnv() {
-  try {
-    const entries = Object.entries(process.env)
-      .filter(([k, v]) => k.startsWith('VITE_') && v !== undefined && v !== null && String(v).length > 0);
-
-    const props = [];
-    for (const [k, v] of entries) {
-      const val = String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      const noPrefix = k.replace(/^VITE_/, '');
-      props.push([noPrefix, val]);
-      props.push([k, val]);
-    }
-
-    const body = props.map(([key, val]) => `  ${key}: "${val}"`).join(',\n');
-
-    return `// Injected by Electron main process\n`
-      + `window.runtime_config = Object.assign({}, (window.runtime_config || {}), {\n`
-      + `${body}\n`
-      + `});\n`
-      + `console.log('[Main Process] runtime_config injected with ${entries.length} VITE_* vars (dual keys)');\n`;
-  } catch (e) {
-    return `console.warn('[Main Process] Failed to build runtime_config:', ${JSON.stringify(String(e))});`;
-  }
-}
-
 function createWindow() {
   // Create the browser window.
   // 根据平台选择合适的图标文件
@@ -559,11 +540,10 @@ function createWindow() {
   // In development, we can point to the vite dev server
   if (process.env.NODE_ENV === 'development') {
     console.log('[Main Process] Running in development mode, loading from Vite dev server');
-    mainWindow.loadURL('http://localhost:18181');
+    mainWindow.loadURL(desktopDevUrl);
     mainWindow.webContents.openDevTools();
   } else {
     // In production, load the built file from the web package
-    const webDistPath = path.join(__dirname, 'web-dist/index.html');
     console.log('[Main Process] Loading web app from:', webDistPath);
     if (require('fs').existsSync(webDistPath)) {
       mainWindow.loadFile(webDistPath);
@@ -667,7 +647,13 @@ async function initializeServices() {
     await initializePreferenceService(storageProvider);
     
     console.log('[DESKTOP] Creating model manager...');
-    modelManager = createModelManager(storageProvider);
+    chatgptSubscription = new ChatGPTSubscription({
+      store: new ChatGPTSessionStore(userDataPath, safeStorage),
+      openBrowser: url => shell.openExternal(url),
+      syncModels: (ref, models) => modelManager.syncSubscriptionModels(ref, models),
+    });
+    const textRegistry = new TextAdapterRegistry(chatgptSubscription);
+    modelManager = createModelManager(storageProvider, textRegistry);
     
     console.log('[DESKTOP] Creating template language service...');
     templateLanguageService = createTemplateLanguageService(preferenceService);
@@ -683,6 +669,11 @@ async function initializeServices() {
     
     console.log('[DESKTOP] Initializing model manager...');
     await modelManager.ensureInitialized();
+    try {
+      await chatgptSubscription.restore();
+    } catch {
+      console.warn('[Desktop] ChatGPT subscription could not be restored.');
+    }
     // 图像模型管理器
     console.log('[DESKTOP] Creating image model manager...');
     imageAdapterRegistry = createImageAdapterRegistry();
@@ -705,10 +696,11 @@ async function initializeServices() {
     undici.setGlobalDispatcher(modelNetwork);
 
     console.log('[DESKTOP] Creating LLM service...');
-    llmService = createLLMService(modelManager);
+    llmService = createLLMService(modelManager, textRegistry);
 
     console.log('[DESKTOP] Creating image understanding service...');
     imageUnderstandingService = createImageUnderstandingService({
+      registry: textRegistry,
       imageInputConverter: convertImageInputWithElectronNativeImage,
     });
 
@@ -762,6 +754,13 @@ async function initializeServices() {
 }
 
 // --- IPC Response Helpers ---
+// The renderer waits for this ordered event before releasing its per-stream listeners.
+function endModelStream(sender, streamId, reply) {
+  if (sender.isDestroyed()) return reply;
+  sender.send(`stream-end-${streamId}`);
+  return { ...reply, streamEnded: true };
+}
+
 function createSuccessResponse(data) {
   return { success: true, data };
 }
@@ -949,9 +948,32 @@ function setupIPC() {
   });
   
   // LLM Service handlers
-  ipcMain.handle('llm-testConnection', withModelNetwork(async (event, provider) => {
+  ipcMain.handle('chatgpt-subscription', withModelNetwork(async (event, action, newAccount) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
+      return createErrorResponse(new Error('chatgptSubscription.authorizationFailed'));
+    }
     try {
-      await llmService.testConnection(provider);
+      let result;
+      switch (action) {
+        case 'status': result = await chatgptSubscription.status(); break;
+        case 'connect': result = await chatgptSubscription.connect(newAccount === true); break;
+        case 'cancel': chatgptSubscription.cancel(); break;
+        case 'refresh': result = await chatgptSubscription.refresh(); break;
+        case 'disconnect': result = await chatgptSubscription.disconnect(); break;
+        case 'acknowledge': result = await chatgptSubscription.acknowledge(); break;
+        case 'manageUsage': await shell.openExternal('https://chatgpt.com/settings/usage'); break;
+        default: throw new Error('chatgptSubscription.authorizationFailed');
+      }
+      return createSuccessResponse(result);
+    } catch (error) {
+      const code = /^chatgptSubscription\.[A-Za-z]+$/.test(error?.message) ? error.message : 'chatgptSubscription.authorizationFailed';
+      return createErrorResponse(Object.assign(new Error(code), { code }));
+    }
+  }));
+
+  ipcMain.handle('llm-testConnection', withModelNetwork(async (event, provider, draft) => {
+    try {
+      await llmService.testConnection(provider, draft);
       return createSuccessResponse(null);
     } catch (error) {
       return createErrorResponse(error);
@@ -973,6 +995,15 @@ function setupIPC() {
       return createSuccessResponse(result);
     } catch (error) {
       return createErrorResponse(error);
+    }
+  }));
+
+  ipcMain.handle('llm-sendVideoUnderstanding', withModelNetwork(async (_event, request, modelKey) => {
+    try {
+      return createSuccessResponse(await llmService.sendVideoUnderstanding(request, modelKey));
+    } catch (error) {
+      // A provider may include submitted media in the SDK error object.
+      return { success: false, error: normalizeIpcError(error) };
     }
   }));
 
@@ -1040,9 +1071,9 @@ function setupIPC() {
       };
 
       await llmService.sendMessageStream(messages, provider, callbacks, selection);
-      return createSuccessResponse(null);
+      return endModelStream(event.sender, streamId, createSuccessResponse(null));
     } catch (error) {
-      return createErrorResponse(error);
+      return endModelStream(event.sender, streamId, createErrorResponse(error));
     } finally { lease.release(); }
   }));
 
@@ -1080,9 +1111,9 @@ function setupIPC() {
       };
 
       await llmService.sendMessageStreamWithTools(messages, provider, tools, callbacks);
-      return createSuccessResponse(null);
+      return endModelStream(event.sender, streamId, createSuccessResponse(null));
     } catch (error) {
-      return createErrorResponse(error);
+      return endModelStream(event.sender, streamId, createErrorResponse(error));
     } finally { lease.release(); }
   }));
 
@@ -1187,10 +1218,10 @@ function setupIPC() {
     const streamHandlers = createIpcStreamHandlers(event.sender, streamId);
     try {
       await promptService.optimizePromptStream(request, streamHandlers);
-      return createSuccessResponse(null);
+      return endModelStream(event.sender, streamId, createSuccessResponse(null));
     } catch (error) {
       streamHandlers.onError(error);
-      return createErrorResponse(error);
+      return endModelStream(event.sender, streamId, createErrorResponse(error));
     }
   }));
 
@@ -1198,10 +1229,10 @@ function setupIPC() {
     const streamHandlers = createIpcStreamHandlers(event.sender, streamId);
     try {
       await promptService.optimizeMessageStream(request, streamHandlers);
-      return createSuccessResponse(null);
+      return endModelStream(event.sender, streamId, createSuccessResponse(null));
     } catch (error) {
       streamHandlers.onError(error);
-      return createErrorResponse(error);
+      return endModelStream(event.sender, streamId, createErrorResponse(error));
     }
   }));
 
@@ -1209,10 +1240,10 @@ function setupIPC() {
     const streamHandlers = createIpcStreamHandlers(event.sender, streamId);
     try {
       await promptService.iteratePromptStream(originalPrompt, lastOptimizedPrompt, iterateInput, modelKey, streamHandlers, templateId, contextData);
-      return createSuccessResponse(null);
+      return endModelStream(event.sender, streamId, createSuccessResponse(null));
     } catch (error) {
       streamHandlers.onError(error);
-      return createErrorResponse(error);
+      return endModelStream(event.sender, streamId, createErrorResponse(error));
     }
   }));
 
@@ -1220,41 +1251,22 @@ function setupIPC() {
     const streamHandlers = createIpcStreamHandlers(event.sender, streamId);
     try {
       await promptService.testPromptStream(systemPrompt, userPrompt, modelKey, streamHandlers, inputImages);
-      return createSuccessResponse(null);
+      return endModelStream(event.sender, streamId, createSuccessResponse(null));
     } catch (error) {
       streamHandlers.onError(error);
-      return createErrorResponse(error);
+      return endModelStream(event.sender, streamId, createErrorResponse(error));
     }
   }));
-
-  // 在页面加载前拦截 /config.js 并注入运行时环境变量（双份键）
-  try {
-    const ses = (mainWindow && mainWindow.webContents && mainWindow.webContents.session) || session.defaultSession;
-    if (ses && ses.webRequest && typeof ses.webRequest.onBeforeRequest === 'function') {
-      const filter = { urls: ['*://*/*', 'file://*/*'] };
-      ses.webRequest.onBeforeRequest(filter, (details, callback) => {
-        if (/\/config\.js(\?.*)?$/i.test(details.url)) {
-          const script = buildRuntimeConfigScriptFromEnv();
-          const dataUrl = 'data:application/javascript;charset=utf-8,' + encodeURIComponent(script);
-          return callback({ redirectURL: dataUrl });
-        }
-        return callback({});
-      });
-      console.log('[Main Process] Runtime config (config.js) interceptor registered');
-    }
-  } catch (e) {
-    console.warn('[Main Process] Unable to register runtime config interceptor:', e);
-  }
 
   // 自定义会话测试（支持工具、变量、对话消息）
   ipcMain.handle('prompt-testCustomConversationStream', withModelNetwork(async (event, request, streamId) => {
     const streamHandlers = createIpcStreamHandlers(event.sender, streamId);
     try {
       await promptService.testCustomConversationStream(request, streamHandlers);
-      return createSuccessResponse(null);
+      return endModelStream(event.sender, streamId, createSuccessResponse(null));
     } catch (error) {
       streamHandlers.onError(error);
-      return createErrorResponse(error);
+      return endModelStream(event.sender, streamId, createErrorResponse(error));
     }
   }));
 
@@ -2340,6 +2352,12 @@ function setupIPC() {
   // 环境配置同步 - 主进程作为唯一配置源
   ipcMain.handle('config-getEnvironmentVariables', async (event) => {
     try {
+      const entry = process.env.NODE_ENV === 'development' ? desktopDevUrl : pathToFileURL(webDistPath).href;
+      const frame = event.senderFrame;
+      if (event.sender !== mainWindow?.webContents || !frame || frame !== event.sender.mainFrame
+          || frame.url.split(/[?#]/, 1)[0] !== entry) {
+        throw new Error('Runtime configuration requires the desktop app window');
+      }
       // 自动透传所有 VITE_* 变量并附加无前缀副本
       const viteEnv = Object.fromEntries(
         Object.entries(process.env)
@@ -2479,6 +2497,7 @@ process.on('SIGTERM', () => {
 // 全局异常处理已在 console-logger 中设置
 
 app.on('before-quit', shutdown.onQuit);
+app.on('will-quit', () => { chatgptSubscription?.cancel(); chatgptSubscription?.invalidate(); });
 
 // Quit when all windows are closed, except on macOS.
 app.on('window-all-closed', function () {

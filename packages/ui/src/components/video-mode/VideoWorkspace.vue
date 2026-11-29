@@ -17,9 +17,12 @@
                   <NText class="source-summary-title" depth="1">{{ t('video.promptLabel') }}</NText>
                   <NText class="source-summary-text" depth="3">{{ state.originalPrompt }}</NText>
                 </NFlex>
-                <NButton type="tertiary" size="small" ghost round :aria-label="t('common.expand')" @click="inputCollapsed = false">
-                  <template #icon><ChevronDown /></template>
-                </NButton>
+                <NFlex class="source-summary-group" align="center" :size="8" :wrap="false">
+                  <VideoReverseAction :disabled="workspaceBusy" :compact="isCompact" />
+                  <NButton type="tertiary" size="small" ghost round :aria-label="t('common.expand')" @click="inputCollapsed = false">
+                    <template #icon><ChevronDown /></template>
+                  </NButton>
+                </NFlex>
               </NFlex>
               <div v-show="!inputCollapsed" class="workspace-input-panel">
                 <InputPanel v-model="state.originalPrompt" test-id-prefix="video" :compact="isCompact"
@@ -27,6 +30,9 @@
                   :selected-model="selectedTextModelKey" :model-label="t('promptOptimizer.optimizeModel')" :template-label="t('imageWorkspace.input.optimizeTemplate')"
                   :button-text="t('imageWorkspace.input.optimizePrompt')" :compact-button-text="t('common.optimize')" :loading-text="t('common.loading')" :loading="session.optimizing"
                   :disabled="!selectedTextModelKey || !selectedTemplateId || !templateOptions.length || !!uploading || session.iterating" @submit="writePrompt()">
+                  <template #header-actions>
+                    <VideoReverseAction v-if="!inputCollapsed" :disabled="workspaceBusy" :compact="isCompact" />
+                  </template>
                   <template #header-extra>
                     <NButton type="tertiary" size="small" ghost round :aria-label="t('common.collapse')" @click="inputCollapsed = true">
                       <template #icon><ChevronUp /></template>
@@ -148,6 +154,7 @@ import OptimizeWorkspaceLayout from '../common/OptimizeWorkspaceLayout.vue'
 import TestSourcePreview from '../common/TestSourcePreview.vue'
 import TextModelSelector from '../TextModelSelector.vue'
 import VideoTestPanel from './VideoTestPanel.vue'
+import VideoReverseAction from './VideoReverseAction.vue'
 import ReferenceImagePicker, { type ReferenceImageItem } from '../media/ReferenceImagePicker.vue'
 const session = useVideoCreateSession()
 const state = computed(() => session.state)

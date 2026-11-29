@@ -56,10 +56,13 @@ const messages = {
       "extractFailed": "Image extraction failed"
     },
     "referenceImage": {
+      "pickHint": "Choose, drop, or paste a reference image",
+      "analyzing": "Analyzing the reference image…",
+      "generate": "Generate prompt",
       "replicateAction": "Replicate",
-      "replicateActionDescription": "Ignore the current prompt and infer a reusable prompt from the reference image",
+      "replicateActionDescription": "Generate a reusable prompt from the reference image and replace the current prompt",
       "styleLearnAction": "Style Learn",
-      "styleLearnActionDescription": "Keep the current subject and learn the style, composition, and color language from the image",
+      "styleLearnActionDescription": "Keep the current subject, blend in the reference image's style, composition, and color, and update the current prompt",
       "styleLearnDisabledHint": "Enter what you want to generate first",
       "processingStatus": "Processing",
       "readyStatus": "Ready",
@@ -70,7 +73,7 @@ const messages = {
       "variablePreview": "Extracted Variables",
       "noVariables": "No variables have been extracted yet",
       "applyToPrompt": "Apply To Current Prompt",
-      "applySuccess": "Inserted into the current prompt"
+      "applySuccess": "Updated the current prompt"
     },
     "generation": {
       "imageModel": "Image Model",
@@ -146,8 +149,8 @@ const messages = {
         "placeholder": "Please enter configuration name"
       },
       "displayName": {
-        "label": "Display Name",
-        "placeholder": "Please enter display name"
+        "label": "Connection name",
+        "placeholder": "Enter a connection name"
       },
       "enabled": {
         "label": "Enable Status"
@@ -205,7 +208,7 @@ const messages = {
       }
     },
     "model": {
-      "section": "Model Configuration",
+      "section": "Default model",
       "label": "Model",
       "placeholder": "Please select model",
       "loading": "Loading models...",
@@ -219,8 +222,8 @@ const messages = {
       "selectRequired": "Please select a model to test",
       "count": "{count} models",
       "capabilities": "Capabilities",
-      "empty": "No image model configurations",
-      "addFirst": "Add First Image Model",
+      "empty": "No image connections yet",
+      "addFirst": "Add Image Connection",
       "staticLoaded": "Static models loaded",
       "noStaticModels": "No static models",
       "staticLoadFailed": "Failed to load static models",

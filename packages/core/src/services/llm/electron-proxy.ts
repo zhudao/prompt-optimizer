@@ -1,4 +1,5 @@
 import type { RuntimeModelSelection } from '../model/runtime-selection';
+import type { VideoUnderstandingRequest } from './types';
 import { runIpcStream } from '../../utils/ipc-stream';
 import { ILLMService, Message, StreamHandlers, LLMResponse, ModelOption, ToolDefinition } from './types';
 import { safeSerializeForIPC } from '../../utils/ipc-serialization';
@@ -19,8 +20,12 @@ export class ElectronLLMProxy implements ILLMService {
     this.electronAPI = window.electronAPI;
   }
 
-  async testConnection(provider: string): Promise<void> {
-    await this.electronAPI.llm.testConnection(provider);
+  async testConnection(provider: string, draft?: Pick<RuntimeModelSelection, 'modelId' | 'paramOverrides'>): Promise<void> {
+    await this.electronAPI.llm.testConnection(provider, draft && safeSerializeForIPC(draft));
+  }
+
+  async sendVideoUnderstanding(request: VideoUnderstandingRequest, modelKey: string): Promise<LLMResponse> {
+    return this.electronAPI.llm.sendVideoUnderstanding(request, modelKey);
   }
 
   async sendMessage(messages: Message[], provider: string): Promise<string> {

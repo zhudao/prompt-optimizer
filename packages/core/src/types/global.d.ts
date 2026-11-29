@@ -16,6 +16,7 @@ interface Window {
       // Define the methods for the LLM API proxy
       sendMessage: (messages: any[], provider: string) => Promise<string>;
       sendMessageStructured: (messages: any[], provider: string) => Promise<any>;
+      sendVideoUnderstanding: import('../services/llm/types').ILLMService['sendVideoUnderstanding'];
       sendMessageStream: (
         messages: any[],
         provider: string,
@@ -42,7 +43,7 @@ interface Window {
           onError?: (error: Error) => void;
         }
       ) => Promise<void>;
-      testConnection: (provider: string) => Promise<void>;
+      testConnection: import('../services/llm/types').ILLMService['testConnection'];
       fetchModelList: (provider: string, customConfig?: any) => Promise<Array<{value: string, label: string}>>;
     };
     model: {

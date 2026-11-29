@@ -56,10 +56,13 @@ const messages = {
       "extractFailed": "圖片提取失敗"
     },
     "referenceImage": {
+      "pickHint": "點選、拖入或貼上參考圖",
+      "analyzing": "正在辨識參考圖…",
+      "generate": "產生提示詞",
       "replicateAction": "復刻",
-      "replicateActionDescription": "忽略目前提示詞，以參考圖為主反推提示詞與變數",
+      "replicateActionDescription": "根據參考圖產生可重複使用的提示詞，並取代目前提示詞",
       "styleLearnAction": "風格學習",
-      "styleLearnActionDescription": "保留目前提示詞主體，只學習圖片的風格、構圖與色彩",
+      "styleLearnActionDescription": "保留目前提示詞主體，融合參考圖的風格、構圖與色彩，並更新目前提示詞",
       "styleLearnDisabledHint": "請先輸入你想畫什麼",
       "processingStatus": "處理中",
       "readyStatus": "已生成",
@@ -70,7 +73,7 @@ const messages = {
       "variablePreview": "提取到的變數",
       "noVariables": "目前還沒有提取到變數",
       "applyToPrompt": "套用到目前提示詞",
-      "applySuccess": "已寫入目前提示詞"
+      "applySuccess": "已更新目前提示詞"
     },
     "generation": {
       "imageModel": "圖像模型",
@@ -146,8 +149,8 @@ const messages = {
         "placeholder": "請輸入配置名稱"
       },
       "displayName": {
-        "label": "顯示名稱",
-        "placeholder": "請輸入顯示名稱"
+        "label": "連線名稱",
+        "placeholder": "輸入連線名稱"
       },
       "enabled": {
         "label": "啟用狀態"
@@ -205,7 +208,7 @@ const messages = {
       }
     },
     "model": {
-      "section": "模型配置",
+      "section": "預設模型",
       "label": "選擇模型",
       "placeholder": "請選擇模型",
       "loading": "正在載入模型...",
@@ -219,8 +222,8 @@ const messages = {
       "selectRequired": "請選擇一個模型進行測試",
       "count": "共 {count} 個模型",
       "capabilities": "模型能力",
-      "empty": "暫無圖像模型配置",
-      "addFirst": "新增第一個圖像模型",
+      "empty": "暫無圖像連線",
+      "addFirst": "新增圖像連線",
       "staticLoaded": "已載入靜態模型",
       "noStaticModels": "沒有靜態模型",
       "staticLoadFailed": "載入靜態模型失敗",

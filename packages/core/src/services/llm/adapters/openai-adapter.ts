@@ -9,6 +9,7 @@ import type {
   TextModelConfig,
   Message,
   ImageUnderstandingRequest,
+  VideoUnderstandingRequest,
   LLMResponse,
   LLMTokenUsage,
   StreamHandlers,
@@ -435,7 +436,7 @@ export class OpenAIAdapter extends AbstractTextProviderAdapter {
     return `data:${image.mimeType || 'image/png'};base64,${imageData}`
   }
 
-  private buildResponsesImageUnderstandingInput(
+  protected buildResponsesImageUnderstandingInput(
     request: ImageUnderstandingRequest
   ): any[] {
     const input: any[] = []
@@ -559,19 +560,27 @@ export class OpenAIAdapter extends AbstractTextProviderAdapter {
     const stream = callbacks.signal
         ? await openai.responses.create(responsesConfig, { signal: callbacks.signal })
         : await openai.responses.create(responsesConfig)
+    await this.consumeResponsesStream(stream, config.modelMeta.id, callbacks)
+  }
+
+  protected async consumeResponsesStream(
+    stream: AsyncIterable<any>, modelId: string, callbacks: StreamHandlers, requireCompleted = false
+  ): Promise<void> {
+    let completed = false
     let accumulatedContent = ''
     let accumulatedReasoning = ''
     let usage: LLMTokenUsage | undefined
     const thinkState = { isInThinkMode: false, buffer: '' }
     const toolCalls = new Map<number, any>()
 
-    for await (const event of stream as any) {
+    for await (const event of stream) {
       if (
         event &&
         typeof event === 'object' &&
         !('type' in event) &&
         typeof event.message === 'string'
       ) {
+        if (requireCompleted) throw Object.assign(new Error('Response failed'), { code: event.code })
         const providerErrorMessage = typeof event.code === 'string'
           ? `${event.code}: ${event.message}`
           : event.message
@@ -634,10 +643,11 @@ export class OpenAIAdapter extends AbstractTextProviderAdapter {
           break
         }
         case 'response.completed': {
+          completed = true
           const completedResponse = event.response
           usage = normalizeResponsesUsage(completedResponse?.usage) ?? usage
-          if (!accumulatedContent && completedResponse?.output_text) {
-            accumulatedContent = completedResponse.output_text
+          if (!accumulatedContent) {
+            accumulatedContent = completedResponse?.output_text || this.extractResponsesText(completedResponse?.output)
           }
           if (!accumulatedReasoning) {
             accumulatedReasoning = this.extractResponsesReasoning(completedResponse?.output)
@@ -645,22 +655,32 @@ export class OpenAIAdapter extends AbstractTextProviderAdapter {
           break
         }
         case 'response.failed': {
+          if (requireCompleted) throw Object.assign(new Error('Response failed'), { code: event.response?.error?.code })
           throw new APIError('Responses API request failed')
         }
+        case 'response.incomplete':
+          if (requireCompleted) throw new Error('chatgptSubscription.incomplete')
+          break
+        case 'error':
+          if (requireCompleted) throw Object.assign(new Error('Response failed'), { code: event.code || event.error?.code })
+          break
         case 'response.error': {
+          if (requireCompleted) throw Object.assign(new Error('Response failed'), { code: event.error?.code })
           throw new APIError(event.error?.message || 'Responses API request failed')
         }
         default:
           break
       }
+      if (requireCompleted && completed) break
     }
 
+    if (requireCompleted && !completed) throw new Error('chatgptSubscription.incomplete')
     await callbacks.onComplete({
       content: accumulatedContent,
       reasoning: accumulatedReasoning || undefined,
       toolCalls: toolCalls.size > 0 ? Array.from(toolCalls.values()) : undefined,
       metadata: {
-        model: config.modelMeta.id,
+        model: modelId,
         ...(usage ? { usage } : {})
       }
     })
@@ -1026,6 +1046,39 @@ export class OpenAIAdapter extends AbstractTextProviderAdapter {
       console.error('[OpenAIAdapter] API call failed:', error)
       throw error // 保留原始错误堆栈，不包装
     }
+  }
+
+  protected buildResponsesVideoInput(request: VideoUnderstandingRequest) {
+    return [{
+      role: 'user',
+      content: [
+        { type: 'input_text', text: request.prompt },
+        { type: 'input_video', video_url: this.videoUrl(request.video) }
+      ]
+    }]
+  }
+
+  private videoUrl(video: VideoUnderstandingRequest['video']): string {
+    return video.kind === 'url' ? video.url : `data:${video.mimeType};base64,${video.data}`
+  }
+
+  async sendVideoUnderstanding(request: VideoUnderstandingRequest, config: TextModelConfig): Promise<LLMResponse> {
+    const client = this.createOpenAIInstance(config).withOptions({ maxRetries: 0 })
+    if (this.getRequestStyle(config) === 'responses') {
+      return this.sendResponsesMessage(client, [], config, this.buildResponsesVideoInput(request))
+    }
+    const { timeout: _timeout, model: _model, messages: _messages, stream: _stream,
+      responseMimeType: _responseMimeType, ...params } = config.paramOverrides ?? {}
+    // Compatible endpoints extend Chat Completions with video_url.
+    const content = [
+      { type: 'text' as const, text: request.prompt },
+      { type: 'video_url' as const, video_url: { url: this.videoUrl(request.video) } }
+    ]
+    const response = await client.chat.completions.create({
+      ...params, model: config.modelMeta.id,
+      messages: [{ role: 'user', content: content as OpenAI.ChatCompletionContentPart[] }]
+    })
+    return this.parseCompletionResponse(response, config.modelMeta.id)
   }
 
   protected async doSendImageUnderstanding(
