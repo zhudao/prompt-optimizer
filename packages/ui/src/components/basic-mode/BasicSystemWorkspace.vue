@@ -74,7 +74,7 @@
                         :selected-model="selectedOptimizeModelKeyModel"
                         test-id-prefix="basic-system"
                         :label="t('promptOptimizer.originalPrompt')"
-                        :placeholder="t('promptOptimizer.placeholder')"
+                        :placeholder="t('promptOptimizer.systemPromptPlaceholder')"
                         :model-label="t('promptOptimizer.optimizeModel')"
                         :template-label="t('promptOptimizer.templateLabel')"
                         :button-text="t('promptOptimizer.optimize')"
@@ -286,7 +286,6 @@
                             </template>
                           </FocusAnalyzeButton>
                         </template>
-                        <CompareHelpButton v-if="!isCompact && activeVariantIds.length >= 2" />
                       </template>
                     </TestWorkspaceToolbar>
 
@@ -382,6 +381,7 @@
                                     :content="getVariantResult(id).result"
                                     :output-record="getVariantResult(id)"
                                     :reasoning="getVariantResult(id).reasoning"
+                                    :placeholder="t('test.emptyHint.basicSystem')"
                                     :streaming="variantRunning[id]"
                                     :token-usage="getVariantResult(id)?.tokenUsage"
                                     :enableCopy="true"
@@ -555,7 +555,6 @@ import SaveTestResultExampleButton from '../SaveTestResultExampleButton.vue'
 import SaveTestResultExamplesBatchButton from '../SaveTestResultExamplesBatchButton.vue'
 import {
   AnalyzeActionIcon,
-  CompareHelpButton,
   CompareRoleConfigDialog,
   EvaluationPanel,
   EvaluationScoreBadge,
